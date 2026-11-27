@@ -1,0 +1,25 @@
+[package]
+name = "osu-offline"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Offline, account-free, lightweight osu!standard-style rhythm game client"
+
+[dependencies]
+miniquad = "0.4"
+fontdue = "0.9"
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "vorbis", "wav", "flac"] }
+rosu-pp = "4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md5 = "0.8"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "encoder"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

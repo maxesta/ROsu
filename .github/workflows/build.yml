@@ -1,0 +1,113 @@
+name: build
+
+# Builds osu!offline on GitHub's servers, so no Rust is needed on your computer.
+#  * every push / pull request: tests + Windows and Linux builds (Actions tab -> the run -> Artifacts)
+#  * "Run workflow" button (workflow_dispatch) or a tag like v0.1.0: also macOS
+#  * a tag like v0.1.0 additionally creates a GitHub Release with ready-to-download .zip / .tar.gz files
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audio headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+            bin: osu-offline.exe
+          - os: ubuntu-latest
+            name: linux-x64
+            bin: osu-offline
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audio headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Collect files
+        shell: bash
+        run: |
+          d="osu-offline-${{ matrix.name }}"
+          mkdir "$d"
+          cp "target/release/${{ matrix.bin }}" README.md README.ru.md assets/FONT-LICENSE.txt "$d"/
+          cp -r samples "$d"/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osu-offline-${{ matrix.name }}
+          path: osu-offline-${{ matrix.name }}
+          if-no-files-found: error
+
+  # macOS minutes cost more on private repositories, so it only runs for tags and manual runs.
+  # Not tested by the author: a failure here does not fail the workflow.
+  build-macos:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Collect files
+        run: |
+          d="osu-offline-macos"
+          mkdir "$d"
+          cp target/release/osu-offline README.md README.ru.md assets/FONT-LICENSE.txt "$d"/
+          cp -r samples "$d"/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osu-offline-macos
+          path: osu-offline-macos
+          if-no-files-found: error
+
+  release:
+    # build-macos is allowed to fail; the tests and the Windows/Linux builds must have succeeded
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.test.result == 'success' && needs.build.result == 'success' }}
+    needs: [test, build, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: osu-offline-*
+          path: dist
+      - name: Pack and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for d in osu-offline-*; do
+            case "$d" in
+              *windows*) zip -qr "$d.zip" "$d" ;;
+              *) chmod +x "$d/osu-offline"; tar czf "$d.tar.gz" "$d" ;;
+            esac
+          done
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "osu!offline $GITHUB_REF_NAME" --generate-notes *.zip *.tar.gz
