@@ -145,14 +145,14 @@ fn text_mono(g: &mut Gfx, right: f32, yc: f32, size: f32, c: Color, s: &str) {
     }
 }
 
-fn draw_hitcircle(g: &mut Gfx, c: (f32, f32), r: f32, col: Color, num: Option<u32>, a: f32) {
+pub(crate) fn draw_hitcircle(g: &mut Gfx, c: (f32, f32), r: f32, col: Color, num: Option<u32>, a: f32, outline: Color) {
     if a <= 0.01 {
         return;
     }
     let body = alpha(mix(col, BLACK, 0.12), a);
     g.disc(c.0, c.1, r, body, 0.5);
     let t = (r * 0.1).max(2.0);
-    g.ring(c.0, c.1, r, t, alpha(WHITE, a));
+    g.ring(c.0, c.1, r, t, alpha(outline, a));
     if let Some(n) = num {
         g.text_center(c.0, c.1, r * 0.95, alpha(WHITE, a), &n.to_string());
     }
@@ -208,7 +208,11 @@ impl App {
             }
         };
         let mods_bits = self.mods;
-        let pm = Arc::new(PlayMap::new(&bm, mods_bits));
+        let mut pm = PlayMap::new(&bm, mods_bits);
+        if let Some(colors) = self.settings.combo_override() {
+            pm.colors = colors;
+        }
+        let pm = Arc::new(pm);
         if pm.objs.is_empty() {
             self.toast("This beatmap has no hit objects", ui::RED);
             return;
@@ -516,11 +520,23 @@ impl App {
         if !down || repeat {
             return;
         }
+        if name == self.settings.key_restart {
+            self.restart_play();
+            return;
+        }
         match k {
             KeyCode::Escape => self.toggle_pause(),
             KeyCode::Space => self.try_skip(),
             _ => {}
         }
+    }
+
+    /// Instant restart of the map that is being played (nothing is saved for the abandoned attempt).
+    fn restart_play(&mut self) {
+        let Some(ps) = self.play.take() else { return };
+        let entry = ps.entry.clone();
+        drop(ps);
+        self.begin_play(entry);
     }
 
     fn toggle_pause(&mut self) {
@@ -615,7 +631,7 @@ impl App {
         } else {
             let frames = ps.rec.finish();
             let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            (!frames.is_empty()).then_some(ReplayData { frames, flip_y: mods_bits & mods::HR != 0, timestamp, exported: None })
+            (!frames.is_empty()).then_some(ReplayData { frames, timestamp, exported: None })
         };
         let mut rs = Box::new(ResultState {
             entry,
@@ -712,6 +728,8 @@ impl App {
         }
 
         let r = pm.radius * v.s;
+        let ol = self.settings.outline_rgb();
+        let outline = rgba(ol[0], ol[1], ol[2], 255);
         let failing = ps.phase == Phase::Failed;
         let dark = if failing { 0.45 } else { 1.0 };
         let nvis = ps.vis.len().max(1) as f32;
@@ -757,7 +775,7 @@ impl App {
                     if !st.done {
                         let a = circle_alpha(&pm, o, vt, hd) * dark;
                         let c = v.p(o.pos);
-                        draw_hitcircle(g, c, r, col, Some(o.num), a);
+                        draw_hitcircle(g, c, r, col, Some(o.num), a, outline);
                         if !hd {
                             let p = ((vt - (o.time - pm.preempt)) / pm.preempt).clamp(0.0, 1.0) as f32;
                             let ar = r * (1.0 + 3.0 * (1.0 - p));
@@ -770,11 +788,11 @@ impl App {
                         let c = v.p(o.pos);
                         if st.judge == Some(Judge::Miss) {
                             let p = (age / 160.0).clamp(0.0, 1.0) as f32;
-                            draw_hitcircle(g, c, r, col, Some(o.num), (1.0 - p) * 0.6 * dark);
+                            draw_hitcircle(g, c, r, col, Some(o.num), (1.0 - p) * 0.6 * dark, outline);
                         } else if !hd {
                             let p = (age / FADE_OUT_MS).clamp(0.0, 1.0) as f32;
                             let e = 1.0 - (1.0 - p) * (1.0 - p);
-                            draw_hitcircle(g, c, r * (1.0 + 0.35 * e), col, None, (1.0 - p) * 0.9 * dark);
+                            draw_hitcircle(g, c, r * (1.0 + 0.35 * e), col, None, (1.0 - p) * 0.9 * dark, outline);
                         }
                     }
                 }
@@ -808,7 +826,7 @@ impl App {
                         if !st.done && st.head == Head::Pending {
                             let ha = circle_alpha(&pm, o, vt, hd).max(if vt > o.time { a } else { 0.0 }) * dark;
                             let c = v.p(o.pos);
-                            draw_hitcircle(g, c, r, col, Some(o.num), ha);
+                            draw_hitcircle(g, c, r, col, Some(o.num), ha, outline);
                             if !hd && vt < o.time {
                                 let p = ((vt - (o.time - pm.preempt)) / pm.preempt).clamp(0.0, 1.0) as f32;
                                 let ar = r * (1.0 + 3.0 * (1.0 - p));
@@ -824,7 +842,7 @@ impl App {
                             g.disc(bp.0, bp.1, fr, rgba(255, 255, 255, (20.0 * ps.follow_anim) as u8), 0.0);
                             g.ring(bp.0, bp.1, fr, (r * 0.07).max(2.0), rgba(255, 255, 255, (110.0 + 120.0 * ps.follow_anim) as u8));
                             g.disc(bp.0, bp.1, r * 0.92, mix(col, BLACK, 0.2), 0.45);
-                            g.ring(bp.0, bp.1, r * 0.92, (r * 0.09).max(2.0), WHITE);
+                            g.ring(bp.0, bp.1, r * 0.92, (r * 0.09).max(2.0), outline);
                         }
                     }
                 }
@@ -863,15 +881,16 @@ impl App {
             ps.trail.pop_front();
         }
         let cr = 12.0 * self.settings.cursor_scale;
+        let cc = self.settings.cursor_rgb();
         if ps.phase == Phase::Playing || ps.phase == Phase::Resuming {
             for &(tx, ty, tw) in ps.trail.iter() {
                 let age = ((wall - tw) / 0.2) as f32;
                 let a = (1.0 - age).clamp(0.0, 1.0);
-                self.gfx.disc(tx, ty, cr * (0.55 + 0.35 * (1.0 - age)), rgba(255, 120, 190, (a * a * 90.0) as u8), 0.0);
+                self.gfx.disc(tx, ty, cr * (0.55 + 0.35 * (1.0 - age)), rgba(cc[0], cc[1], cc[2], (a * a * 90.0) as u8), 0.0);
             }
             let pressed = ps.keys_down.iter().any(|&d| d) || (ps.auto.is_some() && ps.game.any_key());
             let rr = if pressed { cr * 1.18 } else { cr };
-            self.gfx.disc(cx, cy, rr, rgba(255, 110, 180, 150), 0.0);
+            self.gfx.disc(cx, cy, rr, rgba(cc[0], cc[1], cc[2], 150), 0.0);
             self.gfx.ring(cx, cy, rr, (rr * 0.16).max(2.0), WHITE);
             self.gfx.disc(cx, cy, rr * 0.14, WHITE, 0.0);
         }

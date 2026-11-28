@@ -73,6 +73,10 @@ pub struct SelectState {
     pub rng: u64,
     list_h: f32,
     content_h: f32,
+    /// Dragging the list itself: (mouse y at press, scroll at press, moved far enough to be a drag).
+    drag: Option<(f32, f32, bool)>,
+    /// Dragging the scroll bar thumb: offset of the grab point inside the thumb.
+    bar_drag: Option<f32>,
 }
 
 impl Default for SelectState {
@@ -98,6 +102,8 @@ impl Default for SelectState {
             rng: 0x9E37_79B9_7F4A_7C15,
             list_h: 600.0,
             content_h: 0.0,
+            drag: None,
+            bar_drag: None,
         }
     }
 }
@@ -441,6 +447,50 @@ impl App {
         self.sel.scroll = self.sel.scroll.clamp(0.0, max_scroll + 1.0);
         self.sel.content_h = total;
 
+        // Scrolling with the cursor: drag the scroll bar, or drag the list itself (pen/touch friendly).
+        // A press that does not move is a click and is handed to the rows on release.
+        let bar_x = x + w + 2.0;
+        let bar_w = 16.0;
+        let th = (view_h / total * view_h).clamp(30.0, view_h);
+        let track = (view_h - th).max(1.0);
+        let thumb_y = top + (self.sel.scroll / max_scroll.max(1.0)).clamp(0.0, 1.0) * track;
+        let mut click_now = false;
+        if !self.input.block {
+            let (mx, my) = (self.input.mx, self.input.my);
+            if self.input.pressed && max_scroll > 0.0 && mx >= bar_x && mx < bar_x + bar_w && my >= top && my < bottom {
+                let grab = if my >= thumb_y && my <= thumb_y + th { my - thumb_y } else { th / 2.0 };
+                self.sel.bar_drag = Some(grab);
+                self.sel.drag = None;
+            } else if self.input.pressed && mx >= x - 20.0 && mx < bar_x && my >= top && my < bottom {
+                self.sel.drag = Some((my, self.sel.scroll, false));
+            }
+        }
+        if let Some(grab) = self.sel.bar_drag {
+            if self.input.down {
+                let f = ((self.input.my - grab - top) / track).clamp(0.0, 1.0);
+                self.sel.scroll_to = f * max_scroll;
+                self.sel.scroll = self.sel.scroll_to;
+            } else {
+                self.sel.bar_drag = None;
+            }
+        }
+        if let Some((y0, s0, mut moved)) = self.sel.drag {
+            if self.input.down && !self.input.released {
+                if (self.input.my - y0).abs() > 8.0 {
+                    moved = true;
+                }
+                if moved {
+                    self.sel.scroll_to = (s0 - (self.input.my - y0)).clamp(0.0, max_scroll);
+                    self.sel.scroll = self.sel.scroll_to;
+                }
+                self.sel.drag = Some((y0, s0, moved));
+            } else {
+                click_now = !moved;
+                self.sel.drag = None;
+            }
+        }
+        let dragging = self.sel.drag.map_or(false, |d| d.2) || self.sel.bar_drag.is_some();
+
         let scroll = self.sel.scroll;
         let mut click: Option<(usize, Option<usize>)> = None;
         let mut y = top - scroll;
@@ -449,7 +499,7 @@ impl App {
         for si in 0..n_sets {
             let is_sel = si == sel_set;
             if y + SET_H > top && y < bottom {
-                let hov = self.input.hover(x, y, w, SET_H) && in_list(self.input.my);
+                let hov = !dragging && self.input.hover(x, y, w, SET_H) && in_list(self.input.my);
                 let first = self.sel.sets[si].maps[0];
                 let (title, artist, creator, dots): (String, String, String, Vec<f64>) = {
                     let e = &self.lib.maps[first];
@@ -486,7 +536,7 @@ impl App {
                     g.disc(dx, y + SET_H - 18.0, 5.0, ui::star_color(*s), 0.0);
                     dx -= 14.0;
                 }
-                if hov && self.input.pressed {
+                if hov && click_now {
                     click = Some((si, None));
                 }
             }
@@ -496,7 +546,7 @@ impl App {
                 for (mi, &idx) in maps.iter().enumerate() {
                     if y + DIFF_H > top && y < bottom {
                         let cur = mi == self.sel.sel_map;
-                        let hov = self.input.hover(x + 30.0, y, w - 30.0, DIFF_H) && in_list(self.input.my);
+                        let hov = !dragging && self.input.hover(x + 30.0, y, w - 30.0, DIFF_H) && in_list(self.input.my);
                         let (version, stars) = (self.lib.maps[idx].version.clone(), self.lib.maps[idx].stars);
                         let g = &mut self.gfx;
                         let (tc, bc) = if cur {
@@ -513,7 +563,7 @@ impl App {
                         let v = g.fit(&version, 18.0, w - 190.0);
                         g.text_vc(x + 80.0, y + DIFF_H / 2.0, 18.0, WHITE, &v);
                         g.text_right(x + w - 16.0, y + DIFF_H / 2.0, 16.0, if cur { WHITE } else { sc }, &format!("★ {stars:.2}"));
-                        if hov && self.input.pressed {
+                        if hov && click_now {
                             click = Some((si, Some(mi)));
                         }
                     }
@@ -524,9 +574,10 @@ impl App {
 
         // scroll bar
         if total > view_h {
-            let th = (view_h / total * view_h).clamp(30.0, view_h);
-            let ty = top + (scroll / max_scroll.max(1.0)).clamp(0.0, 1.0) * (view_h - th);
-            self.gfx.rrect(x + w + 6.0, ty, 5.0, th, 2.5, rgba(255, 255, 255, 70));
+            let ty = top + (self.sel.scroll / max_scroll.max(1.0)).clamp(0.0, 1.0) * track;
+            let hot = self.sel.bar_drag.is_some() || self.input.hover(bar_x, top, bar_w, view_h);
+            let (bw, a) = if hot { (9.0, 150) } else { (5.0, 70) };
+            self.gfx.rrect(bar_x + 4.0 + (9.0 - bw) / 2.0, ty, bw, th, bw / 2.0, rgba(255, 255, 255, a));
         }
 
         if let Some((si, mi)) = click {
