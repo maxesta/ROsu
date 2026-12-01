@@ -87,12 +87,13 @@ osu-offline --play --auto  ... and let the autoplay bot play it
 
 | Where | Keys |
 |---|---|
-| Hit | `Z` / `X` (rebindable in Settings), optionally mouse buttons |
+| Hit | `Z` / `X` (rebindable in Settings); mouse buttons can be switched off (`F8`) for pen play |
 | Aim | mouse |
 | Song select | type to search · `↑ ↓` select · `PgUp/PgDn` jump · `Enter` play · `Ctrl+Enter` play with autoplay · `F1` mods · `F2` random · `F3` settings · `F5` re-scan import folder |
-| In game | `Esc` pause / resume · `Space` skip the intro |
+| In game | `Esc` pause / resume · `Space` skip the intro · `R` instant restart (rebindable) |
 | Results | `Enter` retry · `Esc` back · button *Export replay* |
-| Anywhere | `F10` FPS counter · `F11` fullscreen |
+| Anywhere | `F8` mouse buttons on/off · `F10` FPS counter · `F11` fullscreen |
+| Song select list | mouse wheel, **drag the list** with the cursor, or drag / click the scroll bar on the right |
 
 ## Replays (export only)
 
@@ -123,9 +124,13 @@ Everything lives in one folder (shown in *Settings*, button *Open data folder*):
 | `replays/` | exported replays (`.osr`) |
 | `crash.log` | only if the program ever panics |
 
-Location, in this order: environment variable `OSU_OFFLINE_DATA` → a `data` folder next to the executable
-(portable mode — just create it) → `%APPDATA%\osu-offline` / `~/Library/Application Support/osu-offline` / `~/.local/share/osu-offline`.
-Back-up or move your progress by copying that folder.
+Location, in this order: environment variable `OSU_OFFLINE_DATA` → a `data` folder next to the executable →
+`%APPDATA%\osu-offline` / `~/Library/Application Support/osu-offline` / `~/.local/share/osu-offline`.
+
+**Portable by default:** a fresh install creates `data` next to the game (if that folder is writable), so the whole game — maps, scores,
+replays, settings — can live on a USB stick. Beatmap paths are re-found automatically when the drive letter or folder changes.
+If you already have data in the app-data folder, *Settings → Controls & video → Copy data next to the game* copies it, then restart.
+Back-up or move your progress by copying the folder.
 
 ## Settings worth knowing
 
@@ -133,7 +138,8 @@ Back-up or move your progress by copying that folder.
   Different sound hardware has different latency, so this is the first thing to tune.
 * `OSU_OFFLINE_AUDIO_BUFFER` (env, frames, default 1024) — smaller = lower audio latency, may crackle on some drivers.
 * `OSU_OFFLINE_MSAA` (env, default 4) — anti-aliasing samples; `1` disables it on very old GPUs.
-* VSync can be toggled in Settings (takes effect on restart).
+* VSync can be toggled in Settings (takes effect on restart). *Settings → Show FPS* and *FPS limit* (30–1000 or unlimited) are in the same dialog.
+* *Settings → Audio & game → Skin colours…*: your own combo colours (instead of the beatmap's), hit circle outline and cursor colour.
 
 ## Honest limitations
 

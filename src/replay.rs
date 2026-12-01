@@ -34,7 +34,7 @@ pub struct Recorder {
 }
 
 /// Cursor moves closer together than this are merged (the latest position wins).
-const MIN_MOVE_GAP_MS: i32 = 2;
+const MIN_MOVE_GAP_MS: i32 = 1;
 
 impl Recorder {
     pub fn new() -> Recorder {
@@ -110,15 +110,15 @@ fn fmt_coord(v: f32) -> String {
 }
 
 /// The text form of the replay data: `delta|x|y|keys,` per frame, with osu!'s two leading marker frames and
-/// the trailing RNG-seed frame. With HR the stored y is mirrored back, as the official client stores it.
-pub fn replay_text(frames: &[Frame], flip_y: bool, seed: i32) -> String {
+/// the trailing RNG-seed frame. With HR the cursor is stored as played, in the same (mirrored) playfield as the objects.
+pub fn replay_text(frames: &[Frame], seed: i32) -> String {
     let mut s = String::with_capacity(frames.len() * 18 + 64);
     s.push_str("0|256|-500|0,-1|256|-500|0,");
     let mut prev: i64 = -1;
     for f in frames {
         let w = f.t as i64 - prev;
         prev = f.t as i64;
-        let y = if flip_y { 384.0 - f.y } else { f.y };
+        let y = f.y;
         s.push_str(&w.to_string());
         s.push('|');
         s.push_str(&fmt_coord(f.x));
@@ -133,7 +133,7 @@ pub fn replay_text(frames: &[Frame], flip_y: bool, seed: i32) -> String {
 }
 
 /// The inverse of [`replay_text`] (for tests and tools): frames in game coordinates, without the marker and seed frames.
-pub fn parse_text(text: &str, flip_y: bool) -> Vec<Frame> {
+pub fn parse_text(text: &str) -> Vec<Frame> {
     let mut out = Vec::new();
     let (mut t, mut n) = (0i64, 0);
     for f in text.split(',').filter(|f| !f.is_empty()) {
@@ -151,7 +151,7 @@ pub fn parse_text(text: &str, flip_y: bool) -> Vec<Frame> {
             continue;
         }
         let (x, y): (f32, f32) = (p[1].parse().unwrap_or(0.0), p[2].parse().unwrap_or(0.0));
-        out.push(Frame { t: t as i32, x, y: if flip_y { 384.0 - y } else { y }, keys: p[3].parse().unwrap_or(0) });
+        out.push(Frame { t: t as i32, x, y, keys: p[3].parse().unwrap_or(0) });
     }
     out
 }
@@ -172,8 +172,6 @@ pub struct ReplayMeta {
     pub perfect: bool,
     /// Unix time in seconds.
     pub timestamp: u64,
-    /// True with HR: the game mirrors the playfield, the file stores the unmirrored cursor.
-    pub flip_y: bool,
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -205,7 +203,7 @@ fn compress(data: &[u8]) -> std::io::Result<Vec<u8>> {
 /// Builds the complete `.osr` file (osu!standard, format version 20210520).
 pub fn write_osr(meta: &ReplayMeta, frames: &[Frame]) -> std::io::Result<Vec<u8>> {
     let seed = (meta.timestamp & 0x7fff_ffff) as i32;
-    let text = replay_text(frames, meta.flip_y, seed);
+    let text = replay_text(frames, seed);
     let packed = compress(text.as_bytes())?;
     let replay_md5 = format!("{:x}", md5::compute(text.as_bytes()));
 
@@ -321,7 +319,6 @@ mod tests {
             max_combo: 99,
             perfect: false,
             timestamp: 1_795_461_486,
-            flip_y: false,
         }
     }
 
@@ -335,15 +332,8 @@ mod tests {
 
     #[test]
     fn text_has_marker_frames_deltas_and_seed() {
-        let t = replay_text(&frames(), false, 42);
+        let t = replay_text(&frames(), 42);
         assert_eq!(t, "0|256|-500|0,-1|256|-500|0,-49|100|100|0,60|120.5|90.25|5,60|130|80|0,-12345|0|0|42,");
-    }
-
-    #[test]
-    fn hard_rock_mirrors_y_back() {
-        let t = replay_text(&frames(), true, 1);
-        assert!(t.contains(",-49|100|284|0,"), "{t}");
-        assert!(t.contains("|120.5|293.75|5,"), "{t}");
     }
 
     #[test]
@@ -416,16 +406,14 @@ mod tests {
         let mut rd = LzmaReader::new_mem_limit(packed, u32::MAX, None).unwrap();
         let mut text = String::new();
         rd.read_to_string(&mut text).unwrap();
-        assert_eq!(text, replay_text(&fr, false, (m.timestamp & 0x7fff_ffff) as i32));
+        assert_eq!(text, replay_text(&fr, (m.timestamp & 0x7fff_ffff) as i32));
         assert_eq!(replay_md5, format!("{:x}", md5::compute(text.as_bytes())));
     }
 
     #[test]
     fn text_parses_back_to_the_same_frames() {
-        for flip in [false, true] {
-            let fr = frames();
-            assert_eq!(parse_text(&replay_text(&fr, flip, 7), flip), fr);
-        }
+        let fr = frames();
+        assert_eq!(parse_text(&replay_text(&fr, 7)), fr);
     }
 
     /// Plays a few circles with hard rock, records the input like the game does, exports it, reads it back
@@ -456,7 +444,7 @@ mod tests {
         let want = game.stats.clone();
         assert_eq!(want.n300 + want.n100 + want.n50 + want.miss, 4);
 
-        let meta = ReplayMeta { mods: mods::HR, flip_y: true, ..meta() };
+        let meta = ReplayMeta { mods: mods::HR, ..meta() };
         let bytes = write_osr(&meta, &rec.finish()).unwrap();
         let mut r = Rd(&bytes, 0);
         r.take(5);
@@ -472,7 +460,7 @@ mod tests {
 
         let mut again = Game::new(pm.clone());
         let mut down = false;
-        for f in parse_text(&text, true) {
+        for f in parse_text(&text) {
             again.cursor_move(f.t as f64, Vec2::new(f.x, f.y));
             let now = f.keys & K1 != 0;
             if now && !down {
@@ -497,7 +485,7 @@ mod tests {
                 keys: if i % 40 < 6 { 5 } else { 0 },
             })
             .collect();
-        let raw = replay_text(&fr, false, 0).len();
+        let raw = replay_text(&fr, 0).len();
         let bytes = write_osr(&meta(), &fr).unwrap();
         assert!(bytes.len() * 2 < raw, "{} vs {}", bytes.len(), raw);
     }

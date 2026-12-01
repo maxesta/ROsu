@@ -429,6 +429,34 @@ impl SortBy {
     }
 }
 
+/// Maps imported into `<data>/songs/<set>` are stored with absolute paths. When the whole game folder is moved
+/// (a USB stick that gets another drive letter, a renamed folder) those paths no longer exist: find the set again
+/// under the current songs folder. Entries that point elsewhere (an indexed osu! Songs folder) are left alone.
+pub fn rebase_dirs(maps: &mut [MapEntry], songs_dir: &Path) {
+    let mut cache: HashMap<String, Option<String>> = HashMap::new();
+    for m in maps.iter_mut() {
+        let fixed = cache
+            .entry(m.dir.clone())
+            .or_insert_with(|| {
+                if Path::new(&m.dir).is_dir() {
+                    return None;
+                }
+                let comps: Vec<&str> = m.dir.split(|c| c == '/' || c == '\\').filter(|c| !c.is_empty()).collect();
+                let at = comps.iter().rposition(|c| c.eq_ignore_ascii_case("songs"))?;
+                let rest = &comps[at + 1..];
+                if rest.is_empty() {
+                    return None;
+                }
+                let cand = rest.iter().fold(songs_dir.to_path_buf(), |p, c| p.join(c));
+                cand.is_dir().then(|| cand.to_string_lossy().into_owned())
+            })
+            .clone();
+        if let Some(d) = fixed {
+            m.dir = d;
+        }
+    }
+}
+
 pub struct Library {
     pub maps: Vec<MapEntry>,
     pub songs_dir: PathBuf,
@@ -445,10 +473,12 @@ impl Library {
             }),
             Err(_) => Vec::new(),
         };
+        let songs_dir = data_dir.join("songs");
+        rebase_dirs(&mut maps, &songs_dir);
         for m in &mut maps {
             m.build_haystack();
         }
-        Library { maps, songs_dir: data_dir.join("songs"), index_path }
+        Library { maps, songs_dir, index_path }
     }
 
     pub fn save(&self) {
@@ -545,6 +575,23 @@ mod tests {
             s.push_str(&format!("{x},{},{},1,0\n", 60 + (i * 37) % 260, 1000 + i * 200));
         }
         s
+    }
+
+    #[test]
+    fn moved_game_folder_finds_its_maps_again() {
+        let d = temp_dir("rebase");
+        let songs = d.join("songs");
+        fs::create_dir_all(songs.join("123 Artist - Title")).unwrap();
+        let bytes = osu_text("T", "Hard", "a.mp3", 3).into_bytes();
+        let mut moved = analyze(Path::new("E:\\osu-offline\\data\\songs\\123 Artist - Title"), "a.osu", &bytes).unwrap();
+        let mut outside = analyze(Path::new("/elsewhere/osu/Songs/other"), "b.osu", &bytes).unwrap();
+        let mut maps = vec![moved.clone(), outside.clone()];
+        rebase_dirs(&mut maps, &songs);
+        moved.dir = songs.join("123 Artist - Title").to_string_lossy().into_owned();
+        assert_eq!(maps[0].dir, moved.dir);
+        outside.dir = "/elsewhere/osu/Songs/other".into();
+        assert_eq!(maps[1].dir, outside.dir);
+        let _ = fs::remove_dir_all(d);
     }
 
     fn make_osz(path: &Path, entries: &[(&str, Vec<u8>)]) {

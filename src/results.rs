@@ -14,7 +14,6 @@ use std::path::PathBuf;
 /// The input of the play that just ended, kept so it can be exported as an `.osr` file.
 pub struct ReplayData {
     pub frames: Vec<Frame>,
-    pub flip_y: bool,
     pub timestamp: u64,
     /// Where the file was written, once it was.
     pub exported: Option<PathBuf>,
@@ -102,7 +101,6 @@ impl App {
             max_combo: rs.stats.max_combo,
             perfect: rs.stats.miss == 0 && rs.stats.max_combo >= rs.map_combo,
             timestamp: rd.timestamp,
-            flip_y: rd.flip_y,
         };
         let name = replay::file_name(&meta.player, &rs.entry.artist, &rs.entry.title, &rs.entry.version, rd.timestamp);
         let path = self.data_dir.join("replays").join(name);

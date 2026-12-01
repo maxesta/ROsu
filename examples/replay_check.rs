@@ -65,10 +65,9 @@ fn main() {
     LzmaReader::new_mem_limit(r.take(n), u32::MAX, None).unwrap().read_to_string(&mut text).unwrap();
 
     let pm = Arc::new(PlayMap::new(&bm, mods_bits));
-    let flip = mods_bits & mods::HR != 0;
     let mut game = Game::new(pm.clone());
     let (mut t, mut down) = (0i64, [false; 4]);
-    let frames = replay::parse_text(&text, flip);
+    let frames = replay::parse_text(&text);
     for f in &frames {
         t = f.t as i64;
         let k = f.keys;

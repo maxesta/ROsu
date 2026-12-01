@@ -4,22 +4,24 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Directory for the library, scores and settings.
-///
-/// Order: `OSU_OFFLINE_DATA` env var, a `data` folder next to the executable (portable mode),
-/// then the per-user application data folder of the OS.
-pub fn data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("OSU_OFFLINE_DATA") {
-        return PathBuf::from(p);
+/// The `data` folder next to the executable (portable mode: the whole game, maps included, can sit on a USB stick).
+pub fn portable_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|d| d.join("data"))
+}
+
+/// True when files can be created inside `dir` (creating it if needed).
+fn writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let portable = dir.join("data");
-            if portable.is_dir() {
-                return portable;
-            }
-        }
-    }
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    let ok = fs::write(&probe, b"x").is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
+}
+
+/// The per-user application data folder of the OS.
+pub fn appdata_dir() -> PathBuf {
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -30,6 +32,61 @@ pub fn data_dir() -> PathBuf {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
     base.map(|b| b.join("osu-offline")).unwrap_or_else(|| PathBuf::from("osu-offline-data"))
+}
+
+/// Directory for the library, scores and settings.
+///
+/// Order: `OSU_OFFLINE_DATA` env var; the `data` folder next to the executable if it exists, or if nothing is
+/// stored in the user's application data folder yet and the executable's folder is writable (so by default
+/// everything lives next to the game); otherwise the per-user application data folder of the OS.
+pub fn data_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("OSU_OFFLINE_DATA") {
+        return PathBuf::from(p);
+    }
+    let app = appdata_dir();
+    if let Some(portable) = portable_dir() {
+        if portable.is_dir() {
+            return portable;
+        }
+        // An older install already keeps its maps in the application data folder: leave them there
+        // (the settings dialog can move them next to the game).
+        let legacy = app.join("library.json").exists() || app.join("settings.json").exists();
+        if !legacy && writable(&portable) {
+            return portable;
+        }
+    }
+    app
+}
+
+/// Copies a data folder (maps, scores, replays, settings) to `to`. Existing files are kept.
+pub fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
+    fs::create_dir_all(to)?;
+    let mut n = 0;
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            n += copy_dir(&src, &dst)?;
+        } else if !dst.exists() {
+            fs::copy(&src, &dst)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// `#rrggbb` (the `#` is optional) to bytes.
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+pub fn to_hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
 /// The Songs folder of a regular osu! (stable) installation, if it exists on this machine.
@@ -81,6 +138,42 @@ pub struct Settings {
     pub save_replays: bool,
     /// Name stored in exported replays. There are no accounts; edit it in settings.json.
     pub player_name: String,
+    /// Show the frame rate in a corner (F10 toggles it too).
+    pub show_fps: bool,
+    /// Frame limiter in frames per second; 0 = no limit (VSync, if on, still applies).
+    pub fps_limit: u32,
+    /// `miniquad::KeyCode` name of the "restart the map" key.
+    pub key_restart: String,
+    /// Use `skin_combo` instead of the colours stored in the beatmap.
+    pub skin_use_combo: bool,
+    /// Combo colours as `#rrggbb` (1..=8).
+    pub skin_combo: Vec<String>,
+    /// Outline of hit circles and the slider ball.
+    pub skin_outline: String,
+    /// Cursor colour.
+    pub skin_cursor: String,
+}
+
+pub const DEFAULT_COMBO: [&str; 4] = ["#ff7ab8", "#6cc8ff", "#9be36b", "#ffd166"];
+pub const DEFAULT_OUTLINE: &str = "#ffffff";
+pub const DEFAULT_CURSOR: &str = "#ff6eb4";
+pub const FPS_LIMITS: [u32; 10] = [0, 30, 60, 90, 120, 144, 165, 240, 360, 1000];
+
+impl Settings {
+    /// Combo colours chosen in the skin settings, if they replace the beatmap's own.
+    pub fn combo_override(&self) -> Option<Vec<[u8; 3]>> {
+        if !self.skin_use_combo {
+            return None;
+        }
+        let v: Vec<[u8; 3]> = self.skin_combo.iter().filter_map(|c| parse_hex(c)).collect();
+        (!v.is_empty()).then_some(v)
+    }
+    pub fn outline_rgb(&self) -> [u8; 3] {
+        parse_hex(&self.skin_outline).unwrap_or([255, 255, 255])
+    }
+    pub fn cursor_rgb(&self) -> [u8; 3] {
+        parse_hex(&self.skin_cursor).unwrap_or([255, 110, 180])
+    }
 }
 
 impl Default for Settings {
@@ -103,6 +196,13 @@ impl Default for Settings {
             sort_by: "artist".into(),
             save_replays: false,
             player_name: "Player".into(),
+            show_fps: false,
+            fps_limit: 0,
+            key_restart: "R".into(),
+            skin_use_combo: false,
+            skin_combo: DEFAULT_COMBO.iter().map(|c| c.to_string()).collect(),
+            skin_outline: DEFAULT_OUTLINE.into(),
+            skin_cursor: DEFAULT_CURSOR.into(),
         }
     }
 }
@@ -137,6 +237,23 @@ impl Settings {
         if self.key2.is_empty() {
             self.key2 = d.key2.clone();
         }
+        if self.key_restart.is_empty() {
+            self.key_restart = d.key_restart.clone();
+        }
+        if self.fps_limit != 0 {
+            self.fps_limit = self.fps_limit.clamp(20, 1000);
+        }
+        self.skin_combo.retain(|c| parse_hex(c).is_some());
+        self.skin_combo.truncate(8);
+        if self.skin_combo.is_empty() {
+            self.skin_combo = d.skin_combo.clone();
+        }
+        if parse_hex(&self.skin_outline).is_none() {
+            self.skin_outline = d.skin_outline.clone();
+        }
+        if parse_hex(&self.skin_cursor).is_none() {
+            self.skin_cursor = d.skin_cursor.clone();
+        }
         let name: String = self.player_name.chars().filter(|c| !c.is_control()).take(32).collect();
         self.player_name = if name.trim().is_empty() { d.player_name } else { name.trim().to_string() };
         self
@@ -167,6 +284,39 @@ pub mod tests {
         s.save(&p);
         assert_eq!(Settings::load(&p), s);
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn hex_colours_roundtrip_and_bad_skin_values_are_repaired() {
+        assert_eq!(parse_hex("#ff8000"), Some([255, 128, 0]));
+        assert_eq!(parse_hex("00ff7f"), Some([0, 255, 127]));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#gggggg"), None);
+        assert_eq!(to_hex([1, 2, 255]), "#0102ff");
+        let mut s = Settings::default();
+        s.skin_combo = vec!["nope".into(), "#00ff00".into()];
+        s.skin_cursor = "?".into();
+        s.fps_limit = 5;
+        let s = s.sanitized();
+        assert_eq!(s.skin_combo, vec!["#00ff00".to_string()]);
+        assert_eq!(s.skin_cursor, DEFAULT_CURSOR);
+        assert_eq!(s.fps_limit, 20);
+        assert!(s.combo_override().is_none());
+    }
+
+    #[test]
+    fn data_folder_copy_keeps_existing_files() {
+        let a = temp_dir("copy-a");
+        let b = temp_dir("copy-b");
+        fs::create_dir_all(a.join("songs/1")).unwrap();
+        fs::write(a.join("songs/1/x.osu"), b"new").unwrap();
+        fs::write(a.join("library.json"), b"{}").unwrap();
+        fs::write(b.join("library.json"), b"mine").unwrap();
+        assert_eq!(copy_dir(&a, &b).unwrap(), 1);
+        assert_eq!(fs::read(b.join("songs/1/x.osu")).unwrap(), b"new");
+        assert_eq!(fs::read(b.join("library.json")).unwrap(), b"mine");
+        let _ = fs::remove_dir_all(a);
+        let _ = fs::remove_dir_all(b);
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub enum Overlay {
     None,
     Mods,
     Settings,
+    Skin,
 }
 
 pub struct Toast {
@@ -88,8 +89,15 @@ pub struct App {
     now: f64,
     dt: f32,
     fps: Fps,
-    show_fps: bool,
     mouse_hidden: bool,
+    /// Settings dialog page.
+    settings_tab: u8,
+    /// Skin dialog: which colour is being edited (0.. combo, 100 outline, 101 cursor).
+    skin_sel: usize,
+    /// When the frame limiter wants the next frame to start.
+    next_frame: Option<std::time::Instant>,
+    /// Copy of the data folder to the game folder running in the background.
+    move_job: Option<Receiver<Result<(PathBuf, u64), String>>>,
     cli: Cli,
     osu_songs: Option<PathBuf>,
     lib_dirty: bool,
@@ -139,8 +147,11 @@ impl App {
             now: date::now(),
             dt: 0.016,
             fps: Fps { acc: 0.0, frames: 0, fps: 0.0, worst: 0.0, worst_shown: 0.0 },
-            show_fps: false,
             mouse_hidden: false,
+            settings_tab: 0,
+            skin_sel: 0,
+            next_frame: None,
+            move_job: None,
             osu_songs: settings::detect_osu_songs(),
             lib_dirty: false,
             cli,
@@ -304,6 +315,7 @@ impl App {
         }
         self.poll_import();
         self.poll_bg();
+        self.poll_move_job();
         match self.screen {
             Screen::Select => self.update_select(),
             Screen::Play => self.update_play(),
@@ -343,10 +355,11 @@ impl App {
         match self.overlay {
             Overlay::Mods => self.draw_mods(),
             Overlay::Settings => self.draw_settings(),
+            Overlay::Skin => self.draw_skin(),
             Overlay::None => {}
         }
         self.draw_toasts();
-        if self.show_fps {
+        if self.settings.show_fps {
             self.draw_fps();
         }
         self.gfx.end_frame();
@@ -385,6 +398,47 @@ impl App {
         self.gfx.text(vw - w - 12.0, vh - 24.0, 14.0, rgba(255, 255, 255, 150), &txt);
     }
 
+    /// Frame limiter: sleep (and spin for the last stretch) until the next frame is due.
+    fn limit_fps(&mut self) {
+        use std::time::{Duration, Instant};
+        let limit = self.settings.fps_limit;
+        if limit == 0 {
+            self.next_frame = None;
+            return;
+        }
+        let step = Duration::from_secs_f64(1.0 / limit as f64);
+        let now = Instant::now();
+        let mut due = self.next_frame.map_or(now, |d| d + step);
+        if due + step < now {
+            due = now; // far behind (a hitch or a changed limit): do not try to catch up
+        }
+        let spin = Duration::from_micros(1500);
+        while let Some(left) = due.checked_duration_since(Instant::now()) {
+            if left > spin {
+                std::thread::sleep(left - spin);
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        self.next_frame = Some(due);
+    }
+
+    fn poll_move_job(&mut self) {
+        let Some(rx) = &self.move_job else { return };
+        match rx.try_recv() {
+            Ok(Ok((to, n))) => {
+                self.move_job = None;
+                self.toast(format!("Copied {n} files to {}. Restart the game to use that folder.", to.display()), ui::GREEN);
+            }
+            Ok(Err(e)) => {
+                self.move_job = None;
+                self.toast(format!("Could not copy the data: {e}"), ui::RED);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.move_job = None,
+        }
+    }
+
     fn close_overlay(&mut self) {
         self.overlay = Overlay::None;
         self.rebind = None;
@@ -399,6 +453,7 @@ impl EventHandler for App {
 
     fn draw(&mut self) {
         self.on_draw();
+        self.limit_fps();
     }
 
     fn resize_event(&mut self, w: f32, h: f32) {
@@ -477,7 +532,13 @@ impl EventHandler for App {
                     return;
                 }
                 KeyCode::F10 => {
-                    self.show_fps = !self.show_fps;
+                    self.settings.show_fps = !self.settings.show_fps;
+                    return;
+                }
+                KeyCode::F8 => {
+                    self.settings.mouse_buttons = !self.settings.mouse_buttons;
+                    let msg = if self.settings.mouse_buttons { "Mouse buttons hit: on" } else { "Mouse buttons hit: off (keyboard only)" };
+                    self.toast(msg, ui::BLUE);
                     return;
                 }
                 _ => {}
@@ -486,10 +547,10 @@ impl EventHandler for App {
         if let Some(slot) = self.rebind {
             if !repeat {
                 if k != KeyCode::Escape {
-                    if slot == 0 {
-                        self.settings.key1 = key_name(k);
-                    } else {
-                        self.settings.key2 = key_name(k);
+                    match slot {
+                        0 => self.settings.key1 = key_name(k),
+                        1 => self.settings.key2 = key_name(k),
+                        _ => self.settings.key_restart = key_name(k),
                     }
                 }
                 self.rebind = None;
