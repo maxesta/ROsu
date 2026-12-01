@@ -110,4 +110,13 @@ jobs:
               *) chmod +x "$d/osu-offline"; tar czf "$d.tar.gz" "$d" ;;
             esac
           done
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "osu!offline $GITHUB_REF_NAME" --generate-notes *.zip *.tar.gz
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          **Windows:** download `osu-offline-windows-x64.zip`, unzip it, run `osu-offline.exe`.
+          The program is not code-signed, so the browser or SmartScreen may call it "uncommon" or "potentially dangerous".
+          That is a false alarm that every unsigned program gets: the full source is in this repository and the game never uses the network.
+          Chrome/Edge: download menu -> Keep. SmartScreen: More info -> Run anyway.
+          `SHA256SUMS.txt` lists the checksum of each archive (`certutil -hashfile <file> SHA256` on Windows).
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "osu!offline $GITHUB_REF_NAME" --notes-file notes.md --generate-notes *.zip *.tar.gz SHA256SUMS.txt
